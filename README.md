@@ -1,18 +1,10 @@
 # NordicFTMS
 
-This repository contains two independently packaged Android apps:
-
-| App | Equipment interface | Get started |
-| --- | --- | --- |
-| **NordicFTMS** | GlassOS consoles; FTMS, RSC and DIRCON | Instructions below |
-| **NordicRower** | Compatible Wolf/iFIT FitPro USB rowers; Bluetooth rowing measurements | [NordicRower guide](nordicrower/README.md) |
-
-Choose the release asset matching your app on the [releases page](https://github.com/mikepugh/NordicFTMS/releases).
-NordicRower has its own version and package; it is installed on the rower's console.
-
 **BLE FTMS, Running Speed and Cadence (RSC), and DIRCON server for NordicTrack and ProForm fitness equipment.**
 
-NordicFTMS is an Android app that runs on your iFit-enabled treadmill, bike, elliptical, or rower and exposes it as a standard Bluetooth FTMS (Fitness Machine Service) device. It can also expose compatible equipment over Wahoo DIRCON on your local network. Any FTMS-compatible app — [PowerTread](https://powertread.fit/), Zwift, Kinomap, and others — can connect over Bluetooth, and supported treadmill apps can also connect over Wi-Fi through DIRCON.
+NordicFTMS is an Android app that runs on your iFit-enabled treadmill, bike, or elliptical and exposes it as a standard Bluetooth FTMS (Fitness Machine Service) device. It can also expose compatible equipment over Wahoo DIRCON on your local network. Any FTMS-compatible app — [PowerTread](https://powertread.fit/), Zwift, Kinomap, and others — can connect over Bluetooth, and supported treadmill apps can also connect over Wi-Fi through DIRCON.
+
+For rowing machines, see [NordicRower](https://github.com/mikepugh/NordicRower), our separate app for compatible NordicTrack/ProForm rower consoles.
 
 ## Support
 
@@ -28,7 +20,7 @@ NordicFTMS communicates with the machine hardware through the GlassOS gRPC inter
 
 ## Features
 
-- **Zero configuration** — auto-starts on boot, auto-detects machine type (treadmill, bike, elliptical, rower)
+- **Zero configuration** — auto-starts on boot, auto-detects machine type (treadmill, bike, elliptical)
 - **Standard BLE FTMS protocol** — works with any FTMS-compatible app
 - **RSC treadmill sensor** — advertises running speed and distance alongside FTMS for compatible Bluetooth foot-pod clients
 - **DIRCON treadmill support** — supported treadmills can be discovered over Wi-Fi by apps that support Wahoo Direct Connect
@@ -75,7 +67,7 @@ In practice, that means:
 
 Detected treadmills and incline trainers advertise both FTMS (`0x1826`) and
 Running Speed and Cadence (`0x1814`) in one `NordicFTMS` advertisement and GATT
-server. RSC is enabled automatically; bikes, ellipticals, and rowers keep their
+server. RSC is enabled automatically; bikes and ellipticals keep their
 existing FTMS behavior. An RSC client
 and an FTMS app can subscribe independently, subject to the console's Bluetooth
 connection limits.
