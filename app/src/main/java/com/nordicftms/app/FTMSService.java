@@ -75,7 +75,9 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
     // Result codes
     private static final byte RESULT_SUCCESS = 0x01;
     private static final byte RESULT_NOT_SUPPORTED = 0x02;
+    private static final byte RESULT_OPERATION_FAILED = 0x04;
     private static final byte RESULT_CONTROL_NOT_PERMITTED = 0x05;
+    private static final int GATT_PROCEDURE_ALREADY_IN_PROGRESS = 0x80;
 
     private static final String NOTIFICATION_CHANNEL_ID = "ftms_service_channel";
     private static final int NOTIFICATION_ID = 1338;
@@ -94,6 +96,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
     // Outgoing values and their completion callbacks are serialized on handler.
     private final GattNotificationQueue<BluetoothDevice> notificationQueue = new GattNotificationQueue<>();
     private final Set<BluetoothDevice> rscProceduresInProgress = new CopyOnWriteArraySet<>();
+    private final ConcurrentHashMap<BluetoothDevice, Object> pendingSpeedWrites = new ConcurrentHashMap<>();
     private Runnable notificationTimeoutRunnable;
     private final Object startupLock = new Object();
     private final GattServiceRegistrationCoordinator gattRegistrationCoordinator =
@@ -1075,6 +1078,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 logger.info(FTMSService.this, "ble_device_disconnected", "Device disconnected: " + safeDeviceLabel(device));
                 subscriptions.remove(device);
                 rscProceduresInProgress.remove(device);
+                pendingSpeedWrites.remove(device);
                 handler.post(() -> {
                     if (!gattRegistrationCoordinator.isCurrent(generation)) return;
                     if (notificationQueue.remove(device)) cancelNotificationTimeout();
@@ -1175,6 +1179,16 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
             if (characteristic.getUuid().equals(RunningSpeedCadence.CONTROL_POINT_UUID)) {
                 handleRscControlPointWrite(device, requestId, preparedWrite, responseNeeded, offset, value);
             } else if (characteristic.getUuid().equals(CONTROL_POINT_UUID)) {
+                if (pendingSpeedWrites.containsKey(device)) {
+                    if (responseNeeded) {
+                        sendGattResponseSafely(device, requestId, GATT_PROCEDURE_ALREADY_IN_PROGRESS, 0, null);
+                    }
+                    return;
+                }
+                if (value != null && value.length > 0 && value[0] == OP_SET_TARGET_SPEED) {
+                    handleFtmsSpeedWrite(device, requestId, responseNeeded, value, generation);
+                    return;
+                }
                 byte[] response = handleControlPoint(value);
                 if (controlGranted && value != null && value.length > 0 && value[0] == OP_REQUEST_CONTROL) {
                     ftmsControlDevice = device;
@@ -1319,6 +1333,44 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
 
     // --- Control Point ---
 
+    private void handleFtmsSpeedWrite(BluetoothDevice device, int requestId, boolean responseNeeded,
+            byte[] value, long generation) {
+        Object request = new Object();
+        if (pendingSpeedWrites.putIfAbsent(device, request) != null) {
+            if (responseNeeded) {
+                sendGattResponseSafely(device, requestId, GATT_PROCEDURE_ALREADY_IN_PROGRESS, 0, null);
+            }
+            return;
+        }
+        if (responseNeeded) {
+            sendGattResponseSafely(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
+        }
+
+        GrpcControlService backend = grpc;
+        if (!controlGranted) {
+            finishFtmsSpeedWrite(device, generation, request, RESULT_CONTROL_NOT_PERMITTED);
+        } else if (value.length < 3) {
+            finishFtmsSpeedWrite(device, generation, request, RESULT_NOT_SUPPORTED);
+        } else if (backend == null) {
+            finishFtmsSpeedWrite(device, generation, request, RESULT_OPERATION_FAILED);
+        } else {
+            double speedKmh = readUint16LE(value, 1) / 100.0;
+            logger.info(this, "set_target_speed", "Set target speed: " + speedKmh + " km/h (via gRPC)");
+            backend.setSpeed(speedKmh, accepted -> finishFtmsSpeedWrite(device, generation, request,
+                    accepted ? RESULT_SUCCESS : RESULT_OPERATION_FAILED));
+        }
+    }
+
+    private void finishFtmsSpeedWrite(BluetoothDevice device, long generation, Object request, byte result) {
+        handler.post(() -> {
+            if (!gattRegistrationCoordinator.isCurrent(generation)
+                    || !pendingSpeedWrites.remove(device, request)) return;
+            byte[] response = {OP_RESPONSE_CODE, OP_SET_TARGET_SPEED, result};
+            notificationQueue.enqueue(device, CONTROL_POINT_UUID, response, true);
+            drainNotificationQueue();
+        });
+    }
+
     private byte[] handleControlPoint(byte[] value) {
         if (value == null || value.length < 1) {
             return new byte[]{OP_RESPONSE_CODE, 0x00, RESULT_NOT_SUPPORTED};
@@ -1337,21 +1389,6 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 controlGranted = false;
                 logger.info(this, "control_reset", "Reset received");
                 return new byte[]{OP_RESPONSE_CODE, opcode, RESULT_SUCCESS};
-
-            case OP_SET_TARGET_SPEED:
-                if (!controlGranted) {
-                    return new byte[]{OP_RESPONSE_CODE, opcode, RESULT_CONTROL_NOT_PERMITTED};
-                }
-                if (value.length >= 3) {
-                    int speedRaw = readUint16LE(value, 1);
-                    double speedKmh = speedRaw / 100.0;
-                    logger.info(this, "set_target_speed", "Set target speed: " + speedKmh + " km/h (via gRPC)");
-                    if (grpc != null) {
-                        grpc.setSpeed(speedKmh);
-                    }
-                    return new byte[]{OP_RESPONSE_CODE, opcode, RESULT_SUCCESS};
-                }
-                return new byte[]{OP_RESPONSE_CODE, opcode, RESULT_NOT_SUPPORTED};
 
             case OP_SET_TARGET_INCLINATION:
                 if (!controlGranted) {
@@ -1767,6 +1804,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         notificationQueue.clear();
         subscriptions.clear();
         rscProceduresInProgress.clear();
+        pendingSpeedWrites.clear();
         gattRegistrationCoordinator.invalidate();
         gattServicesToRegister.clear();
 
@@ -1883,6 +1921,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 notificationTimeoutRunnable = () -> {
                     notificationQueue.remove(device);
                     rscProceduresInProgress.remove(device);
+                    pendingSpeedWrites.remove(device);
                     subscriptions.remove(device);
                     logger.warn(this, "ble_notification_timeout", "Timed out sending to " + safeDeviceLabel(device));
                     try {

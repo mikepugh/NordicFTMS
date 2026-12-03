@@ -46,6 +46,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 
+import io.grpc.Deadline;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.Status;
@@ -61,6 +62,10 @@ import io.grpc.stub.StreamObserver;
 public class GrpcControlService {
     public interface BackendUnavailableListener {
         void onGrpcBackendUnavailable(String source, Throwable error);
+    }
+
+    interface SpeedCommandCallback {
+        void onResult(boolean accepted);
     }
 
     private enum DisconnectReason {
@@ -625,27 +630,51 @@ public class GrpcControlService {
     // --- Control Commands ---
 
     public void setSpeed(double kph) {
+        setSpeed(kph, null);
+    }
+
+    void setSpeed(double kph, SpeedCommandCallback callback) {
+        long generation = activeGeneration;
         if (!connected) {
+            if (callback != null) callback.onResult(false);
             return;
         }
 
-        long generation = activeGeneration;
-        callbackExecutor.execute(() -> {
-            try {
-                if (generation != activeGeneration || !connected || speedStub == null) {
-                    return;
-                }
-                SetSpeedRequest req = SetSpeedRequest.newBuilder().setKph(kph).build();
-                Result result = speedStub
-                        .withDeadlineAfter(3, TimeUnit.SECONDS)
-                        .setSpeed(req);
-                logger.info(appContext, "grpc_set_speed", "SetSpeed(" + kph + " kph) -> success=" + result.getSuccess());
-            } catch (StatusRuntimeException e) {
-                handleCommandFailure("set_speed", "grpc_set_speed_failed", "SetSpeed failed", e, generation);
-            } catch (Exception e) {
-                logger.error(appContext, "grpc_set_speed_error", "SetSpeed error", e);
+        // BLE procedures have a deadline that includes time spent in the command queue.
+        Deadline deadline = callback != null ? Deadline.after(3, TimeUnit.SECONDS) : null;
+        try {
+            callbackExecutor.execute(() -> executeSpeedCommand(kph, deadline, generation, callback));
+        } catch (RejectedExecutionException e) {
+            if (callback != null) callback.onResult(false);
+        }
+    }
+
+    private void executeSpeedCommand(double kph, Deadline deadline, long generation,
+            SpeedCommandCallback callback) {
+        SpeedServiceGrpc.SpeedServiceBlockingStub stub = speedStub;
+        boolean accepted = false;
+        try {
+            if (connected && generation == activeGeneration && stub != null
+                    && (deadline == null || !deadline.isExpired())) {
+                SetSpeedRequest request = SetSpeedRequest.newBuilder().setKph(kph).build();
+                SpeedServiceGrpc.SpeedServiceBlockingStub timedStub = deadline == null
+                        ? stub.withDeadlineAfter(3, TimeUnit.SECONDS) : stub.withDeadline(deadline);
+                accepted = timedStub.setSpeed(request).getSuccess();
+                logger.info(appContext, "grpc_set_speed", "SetSpeed(" + kph + " kph) -> success=" + accepted);
             }
-        });
+        } catch (StatusRuntimeException e) {
+            if (callback != null && e.getStatus().getCode() == Status.Code.DEADLINE_EXCEEDED) {
+                // GlassOS may have applied the request. Report failure without replaying it
+                // or closing the client transports before they can deliver the result.
+                logger.warn(appContext, "grpc_set_speed_timeout", "SetSpeed timed out; physical outcome unknown", e);
+            } else {
+                handleCommandFailure("set_speed", "grpc_set_speed_failed", "SetSpeed failed", e, generation);
+            }
+        } catch (Exception e) {
+            logger.error(appContext, "grpc_set_speed_error", "SetSpeed error", e);
+        } finally {
+            if (callback != null) callback.onResult(accepted && generation == activeGeneration);
+        }
     }
 
     public void setIncline(double percent) {
