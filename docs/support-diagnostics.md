@@ -16,6 +16,52 @@ Prefer an in-place update, not uninstall/reinstall. A fresh installation default
 to detailed logging off; after reinstall, check the toggle (Android may restore
 preferences from backup). Manual reports remain available either way.
 
+## GlassOS is ready but PowerTread cannot find the treadmill
+
+Check **Bluetooth peripheral** on the console. A usable GlassOS connection
+allows NordicFTMS to read the treadmill. The phone can discover it only after
+Android starts advertising. On Android 7, the permission row can say granted
+even on a console without an LE advertiser.
+
+On 1.1.4, `advertising_start_request_failed` means all GATT services registered
+and NordicFTMS failed to submit the advertising request. The warning replaces
+the preceding error on screen. With ADB already connected and the treadmill
+idle, tap **Restart Bluetooth Peripheral** once, then run the following on
+the connected computer.
+
+```sh
+adb logcat -d -v time -s NordicFTMS:I BluetoothAdapter:E
+```
+
+Read the lines from the latest `[gatt_ready]` through the failure. Share only
+that section, omitting any addresses or identifiers. A lone generic warning
+in a complete sequence is consistent with Android returning false from
+`setName`, which 1.1.4 did not log. A callback failure or timeout is a
+different path.
+
+| What appears | What to check |
+|---|---|
+| `advertiser_unavailable` | With the equipment idle, restart the console once and wait for iFIT to load. A persistent null advertiser with Bluetooth on suggests the Android build or radio cannot advertise. A false multiple-advertisement flag alone is inconclusive. |
+| `bluetooth_security_exception`, `get_bluetooth_le_advertiser_error`, or `start_advertising_error` | Record the operation and exception class. Check console Bluetooth access. |
+| `advertising_start_failure` | Record the Android code. Code 2 means advertising slots are busy. Code 5 means Android reports the feature is unsupported. |
+| **Active** with **Unnamed (FTMS 0x1826)** | The name change failed or the name was omitted for packet size. Scan in the treadmill picker. A scanner may show a cached name or Unknown Device. Confirm the intended treadmill before connecting. |
+
+In builds with **Last Bluetooth startup**, ask for a photo of **Troubleshooting**
+after the attempt finishes. The summary shows which services registered, the
+advertiser lookup attempt, the name check and the result, up to the last step
+reached. It survives subsequent warnings and a successful fallback until a new
+attempt or process restart. For example, `rename rejected` followed by
+`started without name` shows that Android can advertise even though it refused
+the name change. The summary omits the adapter name and address.
+
+The photo works without internet access or detailed logging. When the event
+quota is available, a manual report includes the same summary in
+`nordicftms_runtime.bluetooth_startup`. With detailed logging enabled,
+reproduce the problem and search Sentry Logs for
+`Bluetooth peripheral startup failed` or `BLE advertising started` at that time.
+Use a screen photo when reporting is unavailable. Avoid clearing app data
+or reinstalling to troubleshoot discovery.
+
 ## Finding a report
 
 In the Sentry `nordicftms` project, search `support_id:NFT-<displayed value>` using

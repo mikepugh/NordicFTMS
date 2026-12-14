@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">NordicFTMS</string>
+    <string name="bluetooth_startup_status">Last Bluetooth startup: %1$s</string>
+    <string name="bluetooth_startup_none">No attempt yet</string>
 </resources>

@@ -107,6 +107,7 @@ final class DiagnosticReport {
         result.put("backend_state", snapshot.backendState.name());
         result.put("backend_path", snapshot.backendPath);
         result.put("bluetooth_state", snapshot.bleState.name());
+        result.put("bluetooth_startup", snapshot.bluetoothStartupSummary);
         result.put("bluetooth_permissions", snapshot.bluetoothPermissionState.name());
         result.put("dircon_profile", snapshot.dirconProfile.name());
         result.put("reconnect_attempt", snapshot.reconnectAttempt);

@@ -93,6 +93,17 @@ public final class SentryDiagnostics {
         }
     }
 
+    // Structured logs are gated by the detailed logging session in SupportDiagnostics.
+    // Never send the adapter's name, Bluetooth address, or installation identity.
+    static void recordBluetoothStartupFailure(String eventName, String message, String summary) {
+        Sentry.logger().warn("Bluetooth peripheral startup failed: event=%s detail=%s startup=%s",
+                eventName, message, summary);
+    }
+
+    static void recordAdvertisingStarted(String summary) {
+        Sentry.logger().info("BLE advertising started: %s", summary);
+    }
+
     public static void recordMissingBluetoothPermissions(
             String startupPhase,
             String bootSource,

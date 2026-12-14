@@ -224,6 +224,13 @@
             android:textColor="#FF7A1F1F" />
 
         <TextView
+            android:id="@+id/bluetooth_startup_value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textIsSelectable="true" />
+
+        <TextView
             android:id="@+id/app_version_value"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

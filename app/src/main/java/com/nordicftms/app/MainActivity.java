@@ -47,6 +47,7 @@ public class MainActivity extends AppCompatActivity implements NordicFtmsStatusS
     private TextView currentCadenceValue;
     private TextView currentWattsValue;
     private TextView lastErrorValue;
+    private TextView bluetoothStartupValue;
     private TextView diagnosticReportValue;
     private Button sendDiagnosticReportButton;
     private Button grantPermissionButton;
@@ -137,6 +138,7 @@ public class MainActivity extends AppCompatActivity implements NordicFtmsStatusS
         currentCadenceValue = findViewById(R.id.current_cadence_value);
         currentWattsValue = findViewById(R.id.current_watts_value);
         lastErrorValue = findViewById(R.id.last_error_value);
+        bluetoothStartupValue = findViewById(R.id.bluetooth_startup_value);
         diagnosticReportValue = findViewById(R.id.diagnostic_report_value);
         sendDiagnosticReportButton = findViewById(R.id.send_diagnostic_report_button);
         TextView supportIdValue = findViewById(R.id.support_id_value);
@@ -188,6 +190,9 @@ public class MainActivity extends AppCompatActivity implements NordicFtmsStatusS
         String missingPermissions = describeMissingPermissionsForDisplay();
         boolean healthy = isRuntimeHealthy(snapshot);
         diagnosticReportValue.setText(snapshot.diagnosticReportStatus);
+        bluetoothStartupValue.setText(getString(R.string.bluetooth_startup_status,
+                snapshot.bluetoothStartupSummary.isEmpty()
+                        ? getString(R.string.bluetooth_startup_none) : snapshot.bluetoothStartupSummary));
         sendDiagnosticReportButton.setEnabled(!snapshot.diagnosticReportInProgress);
 
         statusTextView.setText(buildPrimaryStatus(snapshot, hasPermissions));

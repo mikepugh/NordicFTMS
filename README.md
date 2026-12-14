@@ -30,7 +30,9 @@ NordicFTMS communicates with the machine hardware through the GlassOS gRPC inter
 
 ## Zwift and DIRCON
 
-For standard Bluetooth FTMS, NordicFTMS advertises as `NordicFTMS`.
+For standard Bluetooth FTMS, look for `NordicFTMS`. If the console cannot
+set its Bluetooth name, NordicFTMS can still advertise the FTMS service
+(`0x1826`) without a name. See [Bluetooth troubleshooting](docs/support-diagnostics.md#glassos-is-ready-but-powertread-cannot-find-the-treadmill).
 
 NordicFTMS also exposes a persistent per-installation Bluetooth identity for apps
 that support reconnecting across Android BLE address changes. This requires

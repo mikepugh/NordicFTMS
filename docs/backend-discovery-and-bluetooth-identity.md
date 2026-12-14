@@ -63,8 +63,10 @@ new identity. Backups cannot clone it onto another console. Storage errors
 prevent advertising an unpersisted identity; corrupt identity data is reported
 instead of silently publishing a different device.
 
-The primary advertisement still includes the standard FTMS UUID and the
-`NordicFTMS` name. The Android 8+ scan response uses 30 of its 31 available bytes
+The primary advertisement includes the standard FTMS UUID. NordicFTMS includes
+its name when Android confirms the rename. If the name is unavailable or
+Android rejects an oversized named packet, discovery falls back to service
+UUIDs without the name. The Android 8+ scan response uses 30 of its 31 available bytes
 (length/type: 2, service UUID: 16, identity: 12). It omits TX power to stay within
 the legacy packet limit. Existing FTMS clients can ignore the identity service.
 DIRCON's existing identifiers are unchanged.

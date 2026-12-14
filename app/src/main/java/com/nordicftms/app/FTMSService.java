@@ -47,7 +47,6 @@ import java.util.concurrent.TimeUnit;
 
 public class FTMSService extends Service implements GrpcControlService.BackendUnavailableListener {
     private static final String LOG_TAG = "FTMS";
-    private static final String ADVERTISED_DEVICE_NAME = "NordicFTMS";
     public static final String ACTION_RETRY_BACKEND = "com.nordicftms.app.action.RETRY_BACKEND";
     public static final String ACTION_RESTART_BLUETOOTH = "com.nordicftms.app.action.RESTART_BLUETOOTH";
     public static final String ACTION_PREFERENCES_CHANGED = "com.nordicftms.app.action.PREFERENCES_CHANGED";
@@ -109,11 +108,14 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
     private volatile long gattGeneration;
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advertiseCallback;
+    private boolean advertisingWithName;
+    // Mutated only on the main handler. Publish immutable summaries to UI and reporting threads.
+    private BleAdvertisingStartup advertisingStartup = new BleAdvertisingStartup();
     private Handler handler;
     private NotificationManager notificationManager;
     private Runnable notificationRunnable;
     private Runnable gattRegistrationTimeoutRunnable;
-    private Runnable advertisingStartTimeoutRunnable;
+    private Runnable advertisingStepRunnable;
     private ScheduledExecutorService startupExecutor;
     private ScheduledFuture<?> startupFuture;
     private volatile boolean controlGranted = false;
@@ -315,7 +317,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
 
         return new NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_background)
-                .setContentTitle("NordicFTMS")
+                .setContentTitle(getString(R.string.app_name))
                 .setContentText(getNotificationText())
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
@@ -324,6 +326,10 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
     }
 
     private String getNotificationText() {
+        if (backendState == ServiceStatusSnapshot.BackendState.READY
+                && bleState == ServiceStatusSnapshot.BleState.ERROR) {
+            return "Bluetooth peripheral failed. Open NordicFTMS for details.";
+        }
         switch (startupState) {
             case WAITING_FOR_PERMISSION:
                 return "Open NordicFTMS to grant Bluetooth access.";
@@ -331,11 +337,10 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 return backendState == ServiceStatusSnapshot.BackendState.RETRYING
                         ? "Trying to reconnect to the treadmill backend."
                         : "Waiting for the treadmill backend to become ready.";
+            case WAITING_FOR_BLUETOOTH:
+                return "Waiting for the Bluetooth peripheral to start.";
             case RUNNING:
             default:
-                if (bleState == ServiceStatusSnapshot.BleState.ERROR) {
-                    return "Bluetooth peripheral failed. Open NordicFTMS for details.";
-                }
                 return "NordicFTMS is running. Open the app for live status.";
         }
     }
@@ -471,17 +476,22 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         if (runtimeStartInProgress) {
             backendState = ServiceStatusSnapshot.BackendState.READY;
             bleState = ServiceStatusSnapshot.BleState.STARTING;
-            refreshStatusSnapshot();
+            transitionToState(ServiceStartupState.WAITING_FOR_BLUETOOTH);
             return;
         }
 
         runtimeStartInProgress = true;
+        advertisingStartup = new BleAdvertisingStartup();
+        publishBluetoothStartup();
         bleState = ServiceStatusSnapshot.BleState.STARTING;
-        refreshStatusSnapshot();
+        transitionToState(ServiceStartupState.WAITING_FOR_BLUETOOTH);
 
         if (!setupGattServer()) {
             runtimeStartInProgress = false;
+            advertisingStartup.outcome("registration could not start");
+            publishBluetoothStartup();
             bleState = ServiceStatusSnapshot.BleState.ERROR;
+            updateForegroundNotification();
             refreshStatusSnapshot();
             return;
         }
@@ -524,17 +534,41 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 && gattRegistrationCoordinator.isCurrent(generation);
     }
 
+    private void publishBluetoothStartup() {
+        String summary = advertisingStartup.summary();
+        NordicFtmsStatusStore.getInstance().update(snapshot -> snapshot.bluetoothStartupSummary = summary);
+    }
+
     private void failBluetoothStartup(long generation, String eventName, String message) {
+        failBluetoothStartup(generation, eventName, message, null);
+    }
+
+    private void failBluetoothStartup(long generation, String eventName, String message, Throwable error) {
         if (!isBluetoothStartupActive(generation)) {
             return;
         }
 
-        logger.warn(this, eventName, message);
         runtimeStartInProgress = false;
         stopAdvertising();
         closeGattServer();
+        String failure = eventName;
+        if (error != null) {
+            failure += " (" + error.getClass().getSimpleName() + ")";
+        } else if ("advertising_start_failure".equals(eventName)) {
+            failure = message; // Preserve the callback code even if a later warning replaces Last error.
+        }
+        advertisingStartup.outcome(failure);
+        publishBluetoothStartup();
         bleState = ServiceStatusSnapshot.BleState.ERROR;
+        updateForegroundNotification();
         refreshStatusSnapshot();
+        // Publish the cause last so cleanup warnings cannot replace it in Troubleshooting.
+        if (error == null) {
+            logger.warn(this, eventName, message);
+        } else {
+            logger.error(this, eventName, message, error);
+        }
+        SentryDiagnostics.recordBluetoothStartupFailure(eventName, message, advertisingStartup.summary());
     }
 
     private void stopRuntimeComponents() {
@@ -697,6 +731,9 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                     logger.warn(FTMSService.this, "bluetooth_adapter_off",
                             "Bluetooth adapter turned off; tearing down BLE components");
                     stopRuntimeComponents();
+                    if (backendState == ServiceStatusSnapshot.BackendState.READY) {
+                        transitionToState(ServiceStartupState.WAITING_FOR_BLUETOOTH);
+                    }
                 } else if (state == BluetoothAdapter.STATE_ON) {
                     logger.info(FTMSService.this, "bluetooth_adapter_on",
                             "Bluetooth adapter turned on; restarting");
@@ -754,7 +791,9 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
             snapshot.bleState = bleState;
             snapshot.backendState = backendState;
             snapshot.dirconProfile = dirconProfile;
-            snapshot.advertisedFtmsName = ADVERTISED_DEVICE_NAME;
+            snapshot.advertisedFtmsName = bleState != ServiceStatusSnapshot.BleState.ACTIVE
+                    ? "Not advertising"
+                    : advertisingWithName ? BleAdvertisingStartup.DEVICE_NAME : "Unnamed (FTMS 0x1826)";
             snapshot.dirconServiceName = dirconServiceName;
             snapshot.reconnectAttempt = reconnectAttempt;
             snapshot.consoleSummary = consoleSummary;
@@ -1040,14 +1079,9 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         }
 
         gattServicesToRegister.clear();
+        advertisingStartup.gattReady(rscMeasurementCharacteristic != null);
         logger.info(this, "gatt_ready", "All GATT services registered successfully");
-        if (!startAdvertising(generation)) {
-            failBluetoothStartup(
-                    generation,
-                    "advertising_start_request_failed",
-                    "Failed to request BLE advertising after GATT registration"
-            );
-        }
+        startAdvertising(generation, 0);
     }
 
     private BluetoothGattDescriptor createCCCD() {
@@ -1479,31 +1513,87 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
 
     // --- BLE Advertising ---
 
-    private boolean startAdvertising(long generation) {
-        if (!isBluetoothStartupActive(generation)) {
-            return false;
-        }
+    private void startAdvertising(long generation, int retries) {
+        if (!isBluetoothStartupActive(generation)) return;
         if (!BluetoothPermissionGate.hasRequiredPermissions(this)) {
-            logger.warn(this, "advertising_permissions_missing", "Skipping BLE advertising because Bluetooth permissions are missing");
-            return false;
+            handleMissingPermissions("advertising");
+            return;
         }
 
-        BluetoothAdapter adapter = bluetoothManager != null ? bluetoothManager.getAdapter() : null;
-        if (adapter == null) {
-            logger.warn(this, "advertising_adapter_missing", "No Bluetooth adapter");
-            return false;
+        BluetoothAdapter adapter;
+        try {
+            adapter = bluetoothManager != null ? bluetoothManager.getAdapter() : null;
+            if (adapter == null) {
+                failBluetoothStartup(generation, "advertising_adapter_missing",
+                        "Android could not find a Bluetooth adapter on this console.");
+                return;
+            }
+            if (!adapter.isEnabled()) {
+                failBluetoothStartup(generation, "advertising_adapter_off",
+                        "Turn on Bluetooth in the console settings to make NordicFTMS discoverable.");
+                return;
+            }
+            advertiser = adapter.getBluetoothLeAdvertiser();
+        } catch (SecurityException error) {
+            handleAdvertisingPermissionError(generation, "get_bluetooth_le_advertiser", error);
+            return;
+        } catch (RuntimeException error) {
+            failBluetoothStartup(generation, "get_bluetooth_le_advertiser_error",
+                    "Android could not get the BLE advertiser (" + error.getClass().getSimpleName() + ").", error);
+            return;
         }
 
-        if (!setBluetoothNameSafely(adapter)) {
-            return false;
-        }
-
-        advertiser = getBluetoothLeAdvertiserSafely(adapter);
+        advertisingStartup.advertiserLookup(retries + 1, advertiser != null);
         if (advertiser == null) {
-            logger.warn(this, "advertiser_unavailable", "BLE advertising not supported");
-            return false;
+            long delayMs = BleAdvertisingStartup.advertiserRetryDelayMs(retries);
+            if (delayMs > 0) {
+                publishBluetoothStartup();
+                logger.info(this, "advertiser_retry", "BLE advertiser unavailable, retrying in " + delayMs + " ms");
+                scheduleAdvertisingStep(() -> startAdvertising(generation, retries + 1), delayMs);
+                return;
+            }
+            // Older Android releases can advertise a single peripheral even
+            // when multiple advertisements are unsupported. Only use this as a hint.
+            String multipleAdvertisements;
+            try {
+                multipleAdvertisements = Boolean.toString(adapter.isMultipleAdvertisementSupported());
+            } catch (RuntimeException unavailable) {
+                multipleAdvertisements = "unknown";
+            }
+            failBluetoothStartup(generation, "advertiser_unavailable",
+                    "Bluetooth is on, but Android returned no BLE advertiser after retries "
+                            + "(multiple advertisement support=" + multipleAdvertisements + "). "
+                            + "Restart the console. If this persists, its Bluetooth software or hardware "
+                            + "may lack BLE peripheral support.");
+            return;
         }
+        prepareAdvertisingName(generation, adapter, false);
+    }
 
+    private void prepareAdvertisingName(long generation, BluetoothAdapter adapter, boolean alreadyRequested) {
+        if (!isBluetoothStartupActive(generation)) return;
+        BleAdvertisingStartup.NameResult result = BleAdvertisingStartup.prepareName(
+                adapter::getName, adapter::setName, alreadyRequested);
+        advertisingStartup.nameResult(result);
+        if (result == BleAdvertisingStartup.NameResult.PENDING) {
+            publishBluetoothStartup();
+            scheduleAdvertisingStep(() -> prepareAdvertisingName(generation, adapter, true),
+                    BleAdvertisingStartup.NAME_SETTLE_MS);
+            return;
+        }
+        if (result != BleAdvertisingStartup.NameResult.READY) {
+            logger.info(this, "advertising_name_omitted",
+                    "Advertising by service UUID without a local name. Rename result=" + result);
+        }
+        requestAdvertising(generation, result == BleAdvertisingStartup.NameResult.READY);
+    }
+
+    private void requestAdvertising(long generation, boolean includeName) {
+        if (!isBluetoothStartupActive(generation)) return;
+        if (!BluetoothPermissionGate.hasRequiredPermissions(this)) {
+            handleMissingPermissions("start_advertising");
+            return;
+        }
         AdvertiseSettings settings = new AdvertiseSettings.Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setConnectable(true)
@@ -1512,7 +1602,7 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
                 .build();
 
         AdvertiseData.Builder dataBuilder = new AdvertiseData.Builder()
-                .setIncludeDeviceName(true)
+                .setIncludeDeviceName(includeName)
                 .addServiceUuid(new ParcelUuid(FTMS_SERVICE_UUID));
         if (rscMeasurementCharacteristic != null) {
             // Both 16-bit UUIDs fit in the primary legacy advertisement with
@@ -1532,25 +1622,42 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         }
         AdvertiseData scanResponse = scanResponseBuilder.build();
 
-        AdvertiseCallback callback = createAdvertiseCallback(generation);
+        AdvertiseCallback callback = createAdvertiseCallback(generation, includeName);
         advertiseCallback = callback;
-        if (!startAdvertisingSafely(settings, data, scanResponse, callback)) {
-            advertiser = null;
-            advertiseCallback = null;
-            return false;
+        advertisingStartup.outcome("requesting advertising");
+        publishBluetoothStartup();
+        try {
+            advertiser.startAdvertising(settings, data, scanResponse, callback);
+        } catch (SecurityException error) {
+            handleAdvertisingPermissionError(generation, "start_advertising", error);
+            return;
+        } catch (RuntimeException error) {
+            failBluetoothStartup(generation, "start_advertising_error",
+                    "Android could not start BLE advertising (" + error.getClass().getSimpleName() + ").", error);
+            return;
         }
-        scheduleAdvertisingStartTimeout(generation);
+        scheduleAdvertisingStep(() -> failBluetoothStartup(generation, "advertising_start_timeout",
+                "Timed out waiting for Android to start BLE advertising"), ADVERTISING_START_TIMEOUT_MS);
         logger.info(this, "advertising_requested",
-                "Requested BLE advertising as \"" + ADVERTISED_DEVICE_NAME + "\"");
-        return true;
+                "Requested BLE advertising with local name=" + includeName);
+    }
+
+    private void handleAdvertisingPermissionError(long generation, String operation, SecurityException error) {
+        if (!BluetoothPermissionGate.hasRequiredPermissions(this)) {
+            handleMissingPermissions(operation);
+            return;
+        }
+        failBluetoothStartup(generation, "bluetooth_security_exception",
+                "Android denied Bluetooth access during " + operation + " despite granted permissions.", error);
     }
 
     private void stopAdvertising() {
         BluetoothLeAdvertiser advertiserToStop = advertiser;
         AdvertiseCallback callbackToStop = advertiseCallback;
-        cancelAdvertisingStartTimeout();
+        cancelAdvertisingStep();
         advertiser = null;
         advertiseCallback = null;
+        advertisingWithName = false;
 
         if (advertiserToStop == null || callbackToStop == null) return;
         try {
@@ -1562,17 +1669,21 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         }
     }
 
-    private AdvertiseCallback createAdvertiseCallback(long generation) {
+    private AdvertiseCallback createAdvertiseCallback(long generation, boolean includeName) {
         return new AdvertiseCallback() {
             @Override
             public void onStartSuccess(AdvertiseSettings settingsInEffect) {
                 handler.post(() -> {
-                    if (!isBluetoothStartupActive(generation)) {
+                    if (!isBluetoothStartupActive(generation) || advertiseCallback != this) {
                         return;
                     }
-                    cancelAdvertisingStartTimeout();
+                    cancelAdvertisingStep();
+                    advertisingWithName = includeName;
+                    advertisingStartup.outcome(includeName ? "started with name" : "started without name");
+                    publishBluetoothStartup();
                     logger.info(FTMSService.this, "advertising_start_success",
-                            "BLE advertising started successfully");
+                            "BLE advertising started with local name=" + includeName);
+                    SentryDiagnostics.recordAdvertisingStarted(advertisingStartup.summary());
                     completeRuntimeStartup(generation);
                 });
             }
@@ -1580,11 +1691,20 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
             @Override
             public void onStartFailure(int errorCode) {
                 handler.post(() -> {
-                    cancelAdvertisingStartTimeout();
+                    if (!isBluetoothStartupActive(generation) || advertiseCallback != this) return;
+                    if (BleAdvertisingStartup.retryWithoutName(includeName, errorCode)) {
+                        // The system name can change between building and encoding the packet.
+                        cancelAdvertisingStep();
+                        advertisingStartup.retryOversizedPacket();
+                        logger.info(FTMSService.this, "advertising_name_omitted",
+                                "Retrying without the local name after an oversized advertisement");
+                        requestAdvertising(generation, false);
+                        return;
+                    }
                     failBluetoothStartup(
                             generation,
                             "advertising_start_failure",
-                            "BLE advertising failed with error code: " + errorCode
+                            BleAdvertisingStartup.describeFailure(errorCode)
                     );
                 });
             }
@@ -1618,24 +1738,17 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
         gattRegistrationTimeoutRunnable = null;
     }
 
-    private void scheduleAdvertisingStartTimeout(long generation) {
-        cancelAdvertisingStartTimeout();
-        advertisingStartTimeoutRunnable = () -> failBluetoothStartup(
-                generation,
-                "advertising_start_timeout",
-                "Timed out waiting for Android to start BLE advertising"
-        );
-        handler.postDelayed(
-                advertisingStartTimeoutRunnable,
-                ADVERTISING_START_TIMEOUT_MS
-        );
+    private void scheduleAdvertisingStep(Runnable step, long delayMs) {
+        cancelAdvertisingStep();
+        advertisingStepRunnable = step;
+        handler.postDelayed(step, delayMs);
     }
 
-    private void cancelAdvertisingStartTimeout() {
-        if (handler != null && advertisingStartTimeoutRunnable != null) {
-            handler.removeCallbacks(advertisingStartTimeoutRunnable);
+    private void cancelAdvertisingStep() {
+        if (handler != null && advertisingStepRunnable != null) {
+            handler.removeCallbacks(advertisingStepRunnable);
         }
-        advertisingStartTimeoutRunnable = null;
+        advertisingStepRunnable = null;
     }
 
     // --- Notification Loop ---
@@ -1956,51 +2069,6 @@ public class FTMSService extends Service implements GrpcControlService.BackendUn
             handler.removeCallbacks(notificationTimeoutRunnable);
         }
         notificationTimeoutRunnable = null;
-    }
-
-    private boolean setBluetoothNameSafely(BluetoothAdapter adapter) {
-        try {
-            return adapter.setName(ADVERTISED_DEVICE_NAME);
-        } catch (SecurityException e) {
-            handleBluetoothSecurityException("set_adapter_name", e);
-            return false;
-        } catch (Exception e) {
-            logger.error(this, "set_adapter_name_error", "Failed to set the Bluetooth adapter name", e);
-            return false;
-        }
-    }
-
-    private BluetoothLeAdvertiser getBluetoothLeAdvertiserSafely(BluetoothAdapter adapter) {
-        try {
-            return adapter.getBluetoothLeAdvertiser();
-        } catch (SecurityException e) {
-            handleBluetoothSecurityException("get_bluetooth_le_advertiser", e);
-            return null;
-        } catch (Exception e) {
-            logger.error(this, "get_bluetooth_le_advertiser_error", "Failed to get the Bluetooth LE advertiser", e);
-            return null;
-        }
-    }
-
-    private boolean startAdvertisingSafely(
-            AdvertiseSettings settings,
-            AdvertiseData data,
-            AdvertiseData scanResponse,
-            AdvertiseCallback callback
-    ) {
-        if (advertiser == null) {
-            return false;
-        }
-        try {
-            advertiser.startAdvertising(settings, data, scanResponse, callback);
-            return true;
-        } catch (SecurityException e) {
-            handleBluetoothSecurityException("start_advertising", e);
-            return false;
-        } catch (Exception e) {
-            logger.error(this, "start_advertising_error", "Failed to start BLE advertising", e);
-            return false;
-        }
     }
 
     private void handleBluetoothSecurityException(String source, SecurityException error) {

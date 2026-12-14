@@ -16,6 +16,24 @@ import static org.junit.Assert.*;
 
 public class DiagnosticReportTest {
     @Test
+    public void manualReportKeepsLastBluetoothAttemptWithoutDetailedLogging() throws Exception {
+        ServiceStatusSnapshot snapshot = new ServiceStatusSnapshot();
+        snapshot.bluetoothStartupSummary = "GATT ready (FTMS + RSC) · advertiser unavailable on try 3";
+        snapshot.lastError.eventName = "unrelated_warning";
+        SentryEvent event = DiagnosticReport.createEvent("NFT-01234567890123456789", true,
+                "manual", false, DiagnosticReport.runtime(new ServiceStatusSnapshot(snapshot)),
+                Collections.emptyMap(), Collections.emptyMap());
+        JsonSerializer serializer = new JsonSerializer(new SentryOptions());
+        StringWriter json = new StringWriter();
+        serializer.serialize(event, json);
+        SentryEvent restored = serializer.deserialize(new StringReader(json.toString()), SentryEvent.class);
+        assertNotNull(restored);
+        Map<?, ?> runtime = (Map<?, ?>) restored.getContexts().get("nordicftms_runtime");
+        assertEquals(snapshot.bluetoothStartupSummary, runtime.get("bluetooth_startup"));
+        assertEquals("unrelated_warning", runtime.get("last_error_event"));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     public void sentrySerializationPreservesPackageFlagsAndIndividualRpcFailures() throws Exception {
         Map<String, Object> packageInfo = new LinkedHashMap<>();

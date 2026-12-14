@@ -6,8 +6,8 @@ treadmill capabilities. FTMS and the persistent NordicFTMS identity service are
 registered first, followed by RSC. Advertising starts after all services have
 registered successfully.
 
-The primary legacy advertisement contains both 16-bit service UUIDs and the
-existing `NordicFTMS` name, within the 31-byte advertising limit. The identity
+The primary legacy advertisement contains both 16-bit service UUIDs and,
+when available, the `NordicFTMS` name, within the 31-byte advertising limit. The identity
 scan response is unchanged. RSC discovery does not depend on a scan response.
 
 NordicFTMS uses one connectable advertisement and one GATT server. Clients can

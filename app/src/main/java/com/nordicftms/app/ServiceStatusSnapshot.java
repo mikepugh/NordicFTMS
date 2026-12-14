@@ -144,6 +144,7 @@ public final class ServiceStatusSnapshot {
     public boolean diagnosticReportInProgress = false;
     public String backendPath = "Not connected";
     public String backendAttemptSummary = "";
+    public String bluetoothStartupSummary = "";
 
     public ServiceStatusSnapshot() {
     }
@@ -166,6 +167,7 @@ public final class ServiceStatusSnapshot {
         diagnosticReportInProgress = other.diagnosticReportInProgress;
         backendPath = other.backendPath;
         backendAttemptSummary = other.backendAttemptSummary;
+        bluetoothStartupSummary = other.bluetoothStartupSummary;
     }
 
     public static String emptyToUnknown(String value) {

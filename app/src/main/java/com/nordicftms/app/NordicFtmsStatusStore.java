@@ -84,6 +84,7 @@ public final class NordicFtmsStatusStore {
             snapshot.diagnosticReportInProgress = false;
             snapshot.backendPath = "Not connected";
             snapshot.backendAttemptSummary = "";
+            snapshot.bluetoothStartupSummary = "";
         }
     }
 
